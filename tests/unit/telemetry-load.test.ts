@@ -136,7 +136,9 @@ describe("telemetry retention under load (issue #503)", () => {
         ? syntheticEvent(index, Math.floor(random() * index))
         : syntheticEvent(index);
 
-      if (dedup.has(event.id)) {
+      const alreadySeen = dedup.has(event.id);
+      assert.equal(alreadySeen, seenByModel.has(event.id));
+      if (alreadySeen) {
         duplicates += 1;
       } else {
         accepted += 1;
@@ -218,10 +220,14 @@ describe("telemetry retention under load (issue #503)", () => {
     const jsonLines = listener.recentJsonLines();
     const lines = jsonLines === "" ? [] : jsonLines.slice(0, -1).split("\n");
     assert.equal(lines.length, BUFFER_MAX, "export is bounded by buffer.max");
-    for (const line of lines) {
-      const record = parseEventRecord(line);
-      assert.equal(record.event.topic, "event_heartbeat");
-    }
+    assert.deepEqual(
+      lines.map((line) => {
+        const record = parseEventRecord(line);
+        assert.equal(record.event.topic, "event_heartbeat");
+        return record.event.id;
+      }),
+      result.events.slice(-BUFFER_MAX).map((event) => event.id),
+    );
     // Deterministic across calls, and no unbounded intermediate is retained.
     assert.equal(listener.recentJsonLines(), jsonLines);
     assert.equal(listener.recent().length, BUFFER_MAX);

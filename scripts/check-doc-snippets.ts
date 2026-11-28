@@ -13,7 +13,7 @@
  * surface (`src/index.ts`, mapped to the package name), and reports the file,
  * the Markdown line and the first TypeScript diagnostic per failing block.
  *
- * Opting out is explicit and visible in the rendered docs:
+ * Opting out is explicit in the Markdown source:
  *
  * - ` ```ts no-check ` — the reason follows the marker, e.g.
  *   ` ```ts no-check: fragment of the previous block `.
@@ -24,15 +24,12 @@
  * No network, no build: the snippets compile against the source entry point, so
  * this can run before `dist/` exists. Usage: `npm run check:docs`.
  */
-import { readFileSync, readdirSync, statSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import * as ts from "typescript";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
-
-/** Directories never searched for Markdown. */
-const SKIP_DIRS = new Set(["node_modules", "dist", "coverage", ".git", "fixtures"]);
 
 /** Fence languages that are compiled. Everything else is prose or pseudo-code. */
 const CHECKED_LANGUAGES = new Set(["ts", "typescript"]);
@@ -61,26 +58,20 @@ export function markdownFiles(root: string): string[] {
     .filter((name) => name.endsWith(".md"))
     .map((name) => join(root, name));
   const walk = (dir: string): void => {
-    for (const name of readdirSync(dir)) {
-      if (SKIP_DIRS.has(name)) continue;
-      const path = join(dir, name);
-      if (statSync(path).isDirectory()) walk(path);
-      else if (name.endsWith(".md")) files.push(path);
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      const path = join(dir, entry.name);
+      if (entry.isDirectory()) walk(path);
+      else if (entry.isFile() && entry.name.endsWith(".md")) files.push(path);
     }
   };
   const docs = join(root, "docs");
-  try {
-    statSync(docs);
-    walk(docs);
-  } catch {
-    // No docs directory: the root Markdown files are still checked.
-  }
+  if (existsSync(docs)) walk(docs);
   return files.sort();
 }
 
 /** The skip reason encoded in a fence info string, or `null` if it is checked. */
 function skipReasonFromInfo(info: string): string | null {
-  const marker = /(?:^|\s)(no-check|pseudocode|skip)\b(?::?\s*(.*))?$/i.exec(info);
+  const marker = /^(?:ts|typescript)\s+(no-check)(?::?\s+(.*))?$/i.exec(info);
   if (!marker) return null;
   const reason = (marker[2] ?? "").trim();
   return reason.length > 0 ? reason : `marked \`${marker[1]}\` in the fence`;
@@ -98,6 +89,29 @@ export function extractSnippets(file: string, markdown: string): DocSnippet[] {
   let open: { char: string; length: number; info: string; startLine: number } | null = null;
   let buffer: string[] = [];
 
+  const finish = (): void => {
+    if (open === null) return;
+    const lang = (open.info.split(/\s+/)[0] ?? "").toLowerCase();
+    const previous = lines[open.startLine - 3] ?? "";
+    const comment = /^\s*<!--\s*doc-snippet:\s*skip\s*(?:[:—-]\s*)?(.*?)\s*-->\s*$/i.exec(previous);
+    const skipReason =
+      lang === "pseudocode"
+        ? "pseudocode fence"
+        : CHECKED_LANGUAGES.has(lang)
+          ? (skipReasonFromInfo(open.info) ??
+            (comment ? comment[1] || "skipped by doc-snippet comment" : null))
+          : null;
+    snippets.push({
+      file,
+      line: open.startLine,
+      lang,
+      code: buffer.join("\n"),
+      skipReason,
+    });
+    open = null;
+    buffer = [];
+  };
+
   for (const [index, line] of lines.entries()) {
     if (open === null) {
       const fence = /^\s*(`{3,}|~{3,})\s*(.*)$/.exec(line);
@@ -114,31 +128,14 @@ export function extractSnippets(file: string, markdown: string): DocSnippet[] {
 
     const closing = new RegExp(`^\\s*${open.char === "`" ? "`" : "~"}{${open.length},}\\s*$`);
     if (closing.test(line)) {
-      const lang = (open.info.split(/\s+/)[0] ?? "").toLowerCase();
-      // The line above the fence: `startLine` is the first code line, the
-      // fence is one line above that, so the comment is two lines above.
-      const previous = lines[open.startLine - 3] ?? "";
-      const comment = /<!--\s*doc-snippet:\s*skip\s*(?:[:—-]\s*)?(.*?)\s*-->/i.exec(previous);
-      const explicitReason = skipReasonFromInfo(open.info);
-      const skipReason =
-        lang === "pseudocode"
-          ? "pseudocode fence"
-          : (explicitReason ?? (comment ? comment[1] || "skipped by doc-snippet comment" : null));
-      snippets.push({
-        file,
-        line: open.startLine,
-        lang,
-        code: buffer.join("\n"),
-        skipReason: CHECKED_LANGUAGES.has(lang) || lang === "pseudocode" ? skipReason : null,
-      });
-      open = null;
-      buffer = [];
+      finish();
       continue;
     }
 
     buffer.push(line);
   }
 
+  finish();
   return snippets;
 }
 
@@ -199,10 +196,9 @@ export function compileSnippets(
     },
   };
 
-  const virtualDir = join(root, "__doc-snippets__");
   const sources = new Map<string, { snippet: DocSnippet; text: string }>();
   const rootNames = snippets.map((snippet, index) => {
-    const fileName = join(virtualDir, `${index}.ts`);
+    const fileName = join(root, dirname(snippet.file), `__doc-snippet-${index}.ts`);
     // `export {}` makes the file a module: without it, declaration-only
     // fragments in unrelated pages would share one global scope.
     sources.set(resolve(fileName), { snippet, text: `${snippet.code}\nexport {};\n` });

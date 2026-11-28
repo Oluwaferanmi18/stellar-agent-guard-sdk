@@ -36,6 +36,18 @@ describe("extractSnippets", () => {
     );
   });
 
+  it("checks an unterminated TypeScript fence through EOF and requires an explicit opt-out", () => {
+    const snippets = extractSnippets(
+      "x.md",
+      [
+        "<!-- doc-snippet: skip --> trailing text",
+        "~~~ts snippet no-check",
+        "const x = missing;",
+      ].join("\n"),
+    );
+    assert.equal(checkedSnippets(snippets)[0]?.code, "const x = missing;");
+  });
+
   it("ignores non-TypeScript fences and records their language", () => {
     const md = ["```bash", "npm test", "```", "```json", "{}", "```"].join("\n");
     const snippets = extractSnippets("x.md", md);

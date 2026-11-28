@@ -12,7 +12,7 @@
 #   - `npm publish --dry-run` stops before contacting the registry.
 #
 # It is deliberately a separate workflow, not a job in `ci.yml`: the required
-# `ci` status check stays byte-for-byte unchanged, and this job only runs when a
+# `ci` status check keeps its name and role, and this job only runs when a
 # PR actually touches packaging-relevant paths (or is dispatched by hand).
 name: release-dry-run
 
@@ -60,8 +60,8 @@ jobs:
       - name: prepublishOnly builds successfully
         run: npm run build
 
-      # `npm pack --dry-run` prints the exact tarball file list without writing
-      # or uploading anything. The list goes into the job summary so a reviewer
+      # `npm pack --dry-run` prints the exact tarball file list without creating
+      # or uploading a tarball. The list goes into the job summary so a reviewer
       # can see what would ship.
       - name: pack dry run
         run: |
@@ -72,7 +72,7 @@ jobs:
       # The same assertion the release gate uses: dist + metadata only, no
       # tests, scripts, src, docs or .env* in the tarball.
       - name: published-file-set assertion
-        run: npm run test:pack
+        run: npm run test:pack -- release-dry-run/pack.json
 
       # The publish path itself, with no token: npm resolves the manifest,
       # applies the `files` whitelist, runs the lifecycle scripts and stops
